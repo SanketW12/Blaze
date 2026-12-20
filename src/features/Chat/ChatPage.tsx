@@ -51,6 +51,7 @@ const ChatPage = () => {
   const [apiMode, setApiMode] = useState<ChatApiMode>('conversation');
   const [mealDraft, setMealDraft] = useState<MealDraft | null>(null);
   const [isAddingMeal, setIsAddingMeal] = useState(false);
+  const [mealAddError, setMealAddError] = useState<string | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const {
     isAtBottom,
@@ -71,6 +72,7 @@ const ChatPage = () => {
   const handleAddMealFromDraft = async () => {
     if (!mealDraft) return;
     setIsAddingMeal(true);
+    setMealAddError(null);
     try {
       await addMealFromDraft({
         mealDraft,
@@ -81,7 +83,7 @@ const ChatPage = () => {
 
       setMealDraft(null);
     } catch (error) {
-      setError('chat', error instanceof Error ? error.message : 'Failed to add meal.');
+      setMealAddError(error instanceof Error ? error.message : 'Failed to add meal.');
     } finally {
       setIsAddingMeal(false);
     }
@@ -98,7 +100,10 @@ const ChatPage = () => {
     setChatHistory,
     getCurrentChatHistory: () => useAppStore.getState().chatHistory,
     parseMealDraft,
-    setMealDraft,
+    setMealDraft: draft => {
+      setMealAddError(null);
+      setMealDraft(draft);
+    },
     clearComposer: () => {
       setMessage('');
       setAttachedImage(null);
@@ -334,14 +339,21 @@ const ChatPage = () => {
               </div>
             </div>
             <MealDraftDialog
+              error={mealAddError}
               isAddingMeal={isAddingMeal}
               mealDraft={mealDraft}
               onAdd={() => {
                 void handleAddMealFromDraft();
               }}
-              onCancel={() => setMealDraft(null)}
+              onCancel={() => {
+                setMealAddError(null);
+                setMealDraft(null);
+              }}
               onOpenChange={open => {
-                if (!open) setMealDraft(null);
+                if (!open) {
+                  setMealAddError(null);
+                  setMealDraft(null);
+                }
               }}
             />
             {chatError ? (

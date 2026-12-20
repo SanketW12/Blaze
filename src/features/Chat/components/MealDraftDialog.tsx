@@ -5,6 +5,7 @@ import type { MealDraft } from '../types/chat';
 interface MealDraftDialogProps {
   mealDraft: MealDraft | null;
   isAddingMeal: boolean;
+  error: string | null;
   onOpenChange: (open: boolean) => void;
   onCancel: () => void;
   onAdd: () => void;
@@ -13,6 +14,7 @@ interface MealDraftDialogProps {
 export const MealDraftDialog = ({
   mealDraft,
   isAddingMeal,
+  error,
   onOpenChange,
   onCancel,
   onAdd
@@ -39,6 +41,7 @@ export const MealDraftDialog = ({
                   </div>
                 ))}
             </div>
+            {error ? <p className="text-sm text-destructive-foreground">{error}</p> : null}
             <div className="flex items-center justify-end gap-2">
               <Button onClick={onCancel} type="button" variant="outline">
                 Cancel
