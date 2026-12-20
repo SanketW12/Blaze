@@ -30,21 +30,29 @@ const trimEnv = (value: string | undefined) => {
   return normalized || undefined;
 };
 
-const DEFAULT_MODEL =
-  trimEnv(process.env.OPENAI_MODEL) ||
-  trimEnv(process.env.VITE_OPENAI_MODEL) ||
-  "gpt-4.1-mini";
+const readEnv = (name: string) => {
+  const netlifyEnv = (
+    globalThis as {
+      Netlify?: { env?: { get?: (key: string) => string | undefined } };
+    }
+  ).Netlify?.env;
+  const fromNetlify =
+    typeof netlifyEnv?.get === "function" ? netlifyEnv.get(name) : undefined;
+  return trimEnv(fromNetlify) || trimEnv(process.env[name]);
+};
+
+const getModel = () =>
+  readEnv("OPENAI_MODEL") || readEnv("VITE_OPENAI_MODEL") || "gpt-4.1-mini";
 
 const getMaxOutputTokens = () => {
   const value = Number(
-    trimEnv(process.env.OPENAI_MAX_OUTPUT_TOKENS) ||
-      trimEnv(process.env.VITE_OPENAI_MAX_OUTPUT_TOKENS),
+    readEnv("OPENAI_MAX_OUTPUT_TOKENS") || readEnv("VITE_OPENAI_MAX_OUTPUT_TOKENS"),
   );
   return Number.isFinite(value) && value > 0 ? value : 1000;
 };
 
 const getClient = () => {
-  const apiKey = trimEnv(process.env.OPENAI_API_KEY);
+  const apiKey = readEnv("OPENAI_API_KEY");
   if (!apiKey) {
     throw new Error("Missing OPENAI_API_KEY");
   }
@@ -118,7 +126,7 @@ const buildRequestBody = (
     previous_response_id?: string;
     conversation?: string;
   } = {
-    model: DEFAULT_MODEL,
+    model: getModel(),
     max_output_tokens: getMaxOutputTokens(),
     store: true,
     input: [
