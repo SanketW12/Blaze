@@ -7,6 +7,7 @@ import { SkinCarePage } from '@/features/SkinCare';
 import { HomeHeader } from '@/features/Home/components/HomeHeader';
 import FooterNavbar from './FooterNavbar';
 import type { FooterTab } from './FooterNavbar';
+import { AppPinGate } from './AppPinGate';
 import { useEffect, useState } from 'react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,6 +15,15 @@ import { Button } from '@/components/ui/button';
 const APP_LOCK_ENABLED_KEY = 'blaze-app-lock-enabled';
 const APP_LOCK_BIOMETRIC_ID_KEY = 'blaze-app-lock-biometric-id';
 const APP_LOCK_TEMP_DISABLED = true;
+const APP_PIN_UNLOCK_SESSION_KEY = 'blaze-app-pin-unlocked';
+
+const readPinUnlockState = () => {
+  try {
+    return sessionStorage.getItem(APP_PIN_UNLOCK_SESSION_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
 
 const bufferToBase64Url = (buffer: ArrayBuffer) => {
   const bytes = new Uint8Array(buffer);
@@ -45,7 +55,7 @@ const App = () => {
     'home' | 'nutrition' | 'communication' | 'discipline' | 'skinCare'
   >('home');
   const [isLocked, setIsLocked] = useState(false);
-  const [hasPassedLockGate, setHasPassedLockGate] = useState(false);
+  const [hasPassedLockGate, setHasPassedLockGate] = useState(readPinUnlockState);
   const [biometricCredentialId, setBiometricCredentialId] = useState<string | null>(null);
   const [showLockSetup, setShowLockSetup] = useState(false);
   const [lockError, setLockError] = useState<string | null>(null);
@@ -114,11 +124,19 @@ const App = () => {
     return null;
   };
 
+  const handlePinUnlock = () => {
+    try {
+      sessionStorage.setItem(APP_PIN_UNLOCK_SESSION_KEY, 'true');
+    } catch {
+      // Ignore storage failures and still allow this session to continue.
+    }
+    setHasPassedLockGate(true);
+  };
+
   useEffect(() => {
     if (APP_LOCK_TEMP_DISABLED) {
       setIsLocked(false);
       setShowLockSetup(false);
-      setHasPassedLockGate(true);
       return;
     }
 
@@ -250,7 +268,9 @@ const App = () => {
 
 
 
-      {isLocked || showLockSetup ? (
+      {!hasPassedLockGate ? <AppPinGate onUnlock={handlePinUnlock} /> : null}
+
+      {hasPassedLockGate && (isLocked || showLockSetup) ? (
         <div className='fixed inset-0 z-100 flex items-center justify-center bg-background/95 px-4 backdrop-blur-md'>
           <Card className='w-full max-w-sm rounded-2xl border-border/60 p-5'>
             <div className='mb-4 text-center'>
