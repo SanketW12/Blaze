@@ -3,21 +3,6 @@ export type ChatApiMode = "responses" | "conversation";
 const CHAT_FUNCTION_PATH = "/.netlify/functions/chat";
 export const STREAM_END_MARKER = "__BLAZE_STREAM_END__";
 
-const trimEnv = (value: string | undefined) => {
-  if (!value) return undefined;
-  const normalized = value.trim().replace(/^['"]|['"]$/g, "");
-  return normalized || undefined;
-};
-
-const getLocalModel = () => trimEnv(import.meta.env.VITE_OPENAI_MODEL) || "gpt-4.1-mini";
-
-const getLocalMaxOutputTokens = () => {
-  const value = Number(trimEnv(import.meta.env.VITE_OPENAI_MAX_OUTPUT_TOKENS));
-  return Number.isFinite(value) && value > 0 ? value : 1000;
-};
-
-const getDefaultConversationId = () => trimEnv(import.meta.env.VITE_THREAD_ID);
-
 const normalizeChatError = (error: unknown) => {
   if (
     error instanceof Error &&
@@ -42,10 +27,6 @@ export const getOrCreateThreadId = async (
   }
 
   if (candidateId?.startsWith("conv_")) return candidateId;
-
-  const defaultConversationId = getDefaultConversationId();
-  if (defaultConversationId?.startsWith("conv_")) return defaultConversationId;
-
   return undefined;
 };
 
@@ -101,170 +82,114 @@ const createBufferedChunkEmitter = (onStreamChunk?: (textSoFar: string) => void)
   return { emit, flush };
 };
 
-const sendMessageViaBrowserOpenAI = async ({
-  conversationId,
-  content,
-  imageDataUrl,
-  mealContext,
-  mode,
+const readChatError = (
+  response: Response,
+  data: Record<string, unknown>,
+  rawBody: string,
+) => {
+  const maybeError = typeof data.error === "string" ? data.error : "";
+  const bodyLower = rawBody.toLowerCase();
+  if (
+    response.status === 504 ||
+    bodyLower.includes("gateway timeout") ||
+    bodyLower.includes("inactivity timeout")
+  ) {
+    return "The AI response took too long and timed out. Please retry.";
+  }
+  return maybeError || "Chat request failed.";
+};
+
+const readStreamedChatResponse = async ({
+  response,
   onStreamChunk,
   abortSignal,
 }: {
-  conversationId?: string;
-  content: string;
-  imageDataUrl?: string;
-  mealContext?: string;
-  mode: ChatApiMode;
+  response: Response;
   onStreamChunk?: (textSoFar: string) => void;
   abortSignal?: AbortSignal;
 }) => {
-  const apiKey = import.meta.env.VITE_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error("Local dev fallback requires VITE_API_KEY.");
+  if (!response.body) {
+    throw new Error("Chat request failed.");
   }
 
-  const { default: OpenAI } = await import("openai");
-  const client = new OpenAI({
-    apiKey,
-    dangerouslyAllowBrowser: true,
-  });
-
-  const contextId = await getOrCreateThreadId(conversationId, mode);
-  const payload: {
-    model: string;
-    max_output_tokens: number;
-    input: Array<{
-      role: "user";
-      content: Array<
-        | { type: "input_text"; text: string }
-        | { type: "input_image"; image_url: string; detail: "auto" }
-      >;
-    }>;
-    instructions?: string;
-    previous_response_id?: string;
-    conversation?: string;
-  } = {
-    model: getLocalModel(),
-    max_output_tokens: getLocalMaxOutputTokens(),
-    input: [
-      {
-        role: "user",
-        content: [
-          ...(content.trim()
-            ? [{ type: "input_text" as const, text: content.trim() }]
-            : []),
-          ...(imageDataUrl?.trim()
-            ? [
-                {
-                  type: "input_image" as const,
-                  image_url: imageDataUrl.trim(),
-                  detail: "auto" as const,
-                },
-              ]
-            : []),
-        ],
-      },
-    ],
-  };
-
-  if (mealContext?.trim()) {
-    payload.instructions = mealContext.trim();
-  }
-
-  if (mode === "conversation" && contextId) {
-    payload.conversation = contextId;
-  } else if (mode === "responses" && contextId) {
-    payload.previous_response_id = contextId;
-  }
-
-  // Real token streaming from OpenAI SDK in browser.
-  const stream = await (
-    client.responses.stream as unknown as (
-      body: Record<string, unknown>,
-      options?: { signal?: AbortSignal },
-    ) => Promise<{
-      [Symbol.asyncIterator](): AsyncIterator<Record<string, unknown>>;
-      finalResponse?: () => Promise<{ id?: string; output_text?: string }>;
-    }>
-  )(payload, { signal: abortSignal });
-
-  let assistantText = "";
-  let responseId: string | undefined;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
   const streamEmitter = createBufferedChunkEmitter(onStreamChunk);
+  let buffer = "";
+  let assistantText = "";
+  let conversationId: string | undefined;
   let streamCompleted = false;
 
-  for await (const eventChunk of stream) {
-    const eventType = eventChunk.type;
-    if (eventType === "response.created") {
-      const responseObject = eventChunk.response as { id?: string } | undefined;
-      if (typeof responseObject?.id === "string") {
-        responseId = responseObject.id;
-      }
-    }
-    if (eventType === "response.output_text.delta") {
-      const delta = eventChunk.delta;
-      if (typeof delta === "string") {
-        assistantText += delta;
-        streamEmitter.emit(assistantText);
-      }
-    }
+  const consumeEventBlock = (block: string) => {
+    const dataLine = block
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line.startsWith("data:"));
+    if (!dataLine) return;
 
-    if (eventType === "response.completed") {
-      streamCompleted = true;
-      const responseObject = eventChunk.response as
-        | { id?: string; output_text?: string }
-        | undefined;
-      if (!assistantText && typeof responseObject?.output_text === "string") {
-        assistantText = responseObject.output_text;
-        streamEmitter.emit(assistantText);
-      }
-      if (typeof responseObject?.id === "string") {
-        responseId = responseObject.id;
-      }
-    }
-  }
+    const payload = JSON.parse(dataLine.slice(5).trim()) as {
+      type?: string;
+      text?: string;
+      conversationId?: string;
+      assistantText?: string;
+      error?: string;
+    };
 
-  if (typeof stream.finalResponse === "function") {
-    const finalResponse = await stream.finalResponse();
-    if (!assistantText && typeof finalResponse.output_text === "string") {
-      assistantText = finalResponse.output_text;
+    if (payload.type === "delta" && typeof payload.text === "string") {
+      assistantText += payload.text;
       streamEmitter.emit(assistantText);
+      return;
     }
-    if (typeof finalResponse.id === "string") {
-      responseId = finalResponse.id;
-    }
-  }
 
-  if (!assistantText.trim()) {
-    if (abortSignal?.aborted) {
-      if (responseId) {
-        try {
-          await client.responses.cancel(responseId);
-        } catch {
-          // Best-effort cancellation; ignore failure.
-        }
+    if (payload.type === "done") {
+      streamCompleted = true;
+      if (typeof payload.assistantText === "string" && payload.assistantText.trim()) {
+        assistantText = payload.assistantText;
       }
+      if (typeof payload.conversationId === "string") {
+        conversationId = payload.conversationId;
+      }
+      streamEmitter.flush(assistantText);
+      return;
+    }
+
+    if (payload.type === "error") {
+      throw new Error(payload.error || "Chat request failed.");
+    }
+  };
+
+  while (true) {
+    if (abortSignal?.aborted) {
+      await reader.cancel();
       throw new DOMException("Request aborted", "AbortError");
     }
+
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split("\n\n");
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      consumeEventBlock(block);
+    }
+  }
+
+  if (buffer.trim()) {
+    consumeEventBlock(buffer);
+  }
+
+  const normalizedText = assistantText.trim();
+  if (!normalizedText) {
     throw new Error("Response API returned an empty message.");
   }
-
-  if (abortSignal?.aborted && !streamCompleted) {
-    if (responseId) {
-      try {
-        await client.responses.cancel(responseId);
-      } catch {
-        // Best-effort cancellation; ignore failure.
-      }
-    }
-    throw new DOMException("Request aborted", "AbortError");
+  if (!streamCompleted) {
+    throw new Error("Stream ended without completion marker. Please retry.");
   }
 
-  streamEmitter.flush(assistantText);
-
+  streamEmitter.flush(normalizedText);
   return {
-    conversationId: mode === "conversation" ? contextId ?? responseId : responseId,
-    assistantText: assistantText.trim(),
+    conversationId,
+    assistantText: normalizedText,
   };
 };
 
@@ -273,9 +198,8 @@ export const sendMessageToAssistant = async ({
   content,
   imageDataUrl,
   mealContext,
-  mode = "responses",
+  mode = "conversation",
   stream = false,
-  endMarker = STREAM_END_MARKER,
   onStreamChunk,
   abortSignal,
 }: {
@@ -303,23 +227,6 @@ export const sendMessageToAssistant = async ({
     throw new Error("Attached image format is invalid.");
   }
 
-  // For non-meal mode stream UX, use direct OpenAI SDK stream (real incremental chunks).
-  if (stream) {
-    try {
-      return await sendMessageViaBrowserOpenAI({
-        conversationId,
-        content: trimmedMessage,
-        imageDataUrl: trimmedImageDataUrl,
-        mealContext,
-        mode,
-        onStreamChunk,
-        abortSignal,
-      });
-    } catch (error) {
-      throw new Error(normalizeChatError(error));
-    }
-  }
-
   try {
     const baseUrl = import.meta.env.VITE_CHAT_FUNCTION_URL?.trim() || CHAT_FUNCTION_PATH;
     const response = await fetch(baseUrl, {
@@ -335,24 +242,21 @@ export const sendMessageToAssistant = async ({
         mealContext: mealContext?.trim() || undefined,
         mode,
         stream,
-        endMarker,
       }),
     });
 
+    const contentType = response.headers.get("content-type") || "";
+    if (stream && response.ok && contentType.includes("text/event-stream")) {
+      return await readStreamedChatResponse({
+        response,
+        onStreamChunk,
+        abortSignal,
+      });
+    }
+
     const { data, rawBody } = await parseJsonSafely(response);
     if (!response.ok) {
-      const maybeError = typeof data.error === "string" ? data.error : "";
-      const bodyLower = rawBody.toLowerCase();
-      if (
-        response.status === 504 ||
-        bodyLower.includes("gateway timeout") ||
-        bodyLower.includes("inactivity timeout")
-      ) {
-        throw new Error(
-          "The AI response took too long and timed out. Please retry.",
-        );
-      }
-      throw new Error(maybeError || "Chat request failed.");
+      throw new Error(readChatError(response, data, rawBody));
     }
 
     const assistantText =
@@ -361,43 +265,14 @@ export const sendMessageToAssistant = async ({
       throw new Error("Response API returned an empty message.");
     }
 
-    const normalizedText = (() => {
-      if (!stream) return assistantText;
-      const marker = endMarker.trim();
-      if (!marker) return assistantText;
-      const markerIndex = assistantText.lastIndexOf(marker);
-      if (markerIndex === -1) {
-        throw new Error("Stream ended without completion marker. Please retry.");
-      }
-      return assistantText.slice(0, markerIndex).trim();
-    })();
+    onStreamChunk?.(assistantText);
 
     return {
       conversationId:
         typeof data.conversationId === "string" ? data.conversationId : undefined,
-      assistantText: normalizedText,
+      assistantText,
     };
   } catch (error) {
-    if (import.meta.env.DEV) {
-      try {
-        const fallbackResult = await sendMessageViaBrowserOpenAI({
-          conversationId,
-          content: trimmedMessage,
-          imageDataUrl: trimmedImageDataUrl,
-          mealContext,
-          mode,
-          onStreamChunk,
-        });
-        const fallbackText = fallbackResult.assistantText.trim();
-        if (!stream) return fallbackResult;
-        return {
-          ...fallbackResult,
-          assistantText: fallbackText,
-        };
-      } catch (fallbackError) {
-        throw new Error(normalizeChatError(fallbackError));
-      }
-    }
     throw new Error(normalizeChatError(error));
   }
 };

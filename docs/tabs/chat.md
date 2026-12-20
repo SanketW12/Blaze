@@ -29,7 +29,7 @@ Design requirements:
 
 ## AI Integration
 
-Uses OpenAI Assistants API directly from client (current setup choice).
+Uses the OpenAI Responses API with Conversations for multi-turn context.
 
 Assistant focus:
 
@@ -45,7 +45,7 @@ Assistant must avoid:
 
 Runtime flow:
 
-Frontend -> OpenAI Assistants API -> local persisted `chatHistory` -> response
+Frontend -> Netlify chat function -> OpenAI Responses/Conversations API -> local persisted `chatHistory` -> response
 
 ## Data and Persistence
 
@@ -90,7 +90,7 @@ Conflict policy:
 - Validate message length and shape before send
 - Sanitize message input
 - Validate edge function response content
-- Client-direct mode uses `VITE_OPENAI_API_KEY` in frontend bundle (insecure by design for current setup). Move to server/edge function before production.
+- Chat requests go through the server function so `OPENAI_API_KEY` stays off the client.
 
 ## Success Criteria (Chat-specific)
 

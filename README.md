@@ -51,10 +51,8 @@ VITE_FIREBASE_MEASUREMENT_ID=
 # Frontend -> Netlify Function (optional override)
 VITE_CHAT_FUNCTION_URL=/.netlify/functions/chat
 
-# Local dev fallback only (never set these in Netlify UI)
-VITE_API_KEY=
-VITE_THREAD_ID=
-VITE_ASSISTANT_ID=
+# Server-only OpenAI key (never expose with a VITE_ prefix)
+OPENAI_API_KEY=
 VITE_OPENAI_MODEL=gpt-4.1-mini
 VITE_OPENAI_MAX_OUTPUT_TOKENS=1000
 ```
@@ -62,7 +60,9 @@ VITE_OPENAI_MAX_OUTPUT_TOKENS=1000
 Notes:
 
 - Production OpenAI secrets belong in **Netlify UI → Site settings → Environment variables** (server-side only, no `VITE_` prefix).
-- Local fallback: with plain `npm run dev`, if `/.netlify/functions/chat` is unavailable, the app can use the `VITE_*` OpenAI keys in development only.
+- Chat uses the Responses API and Conversations API. The Assistants API and old `thread_` / `asst_` IDs are not used.
+- Chat replies stream from `/.netlify/functions/chat` as server-sent events.
+- Local `npm run dev` serves `/.netlify/functions/chat` through Vite and reads `OPENAI_API_KEY` from `.env`.
 
 ### 3) Run locally
 
@@ -117,14 +117,11 @@ If you still hit stale quota once after upgrade, clear site storage and reload.
 
 ```env
 OPENAI_API_KEY=
-OPENAI_THREAD_ID=
-OPENAI_ASSISTANT_ID=
 OPENAI_MODEL=gpt-4.1-mini
 OPENAI_MAX_OUTPUT_TOKENS=1000
 ```
 
-- Optional alias: `OPENAI_CONVERSATION_ID` (used instead of `OPENAI_THREAD_ID` when both are set).
-- Do **not** add `VITE_API_KEY`, `VITE_THREAD_ID`, or other `VITE_*` OpenAI keys to Netlify UI — they would be bundled into the client.
+- Do **not** add `OPENAI_API_KEY` or other OpenAI secrets as `VITE_*` keys in Netlify UI — they would be bundled into the client.
 
 ## App Lock Behavior
 
